@@ -6,6 +6,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, EditorState, Editor, InputState, Input } from "gpui-base";
 import { props, closeOverlay, theme, shared, setShared, settings, checking } from "herdr";
+import { windows } from "./win.js";
 import { matchFiles } from "./git.js";
 import { SETUP, FILES, setupOf, filesOf } from "./common.js";
 
@@ -101,7 +102,9 @@ export class Setup {
       .when(!solid, (el) => el.border(1).border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover)))
       .on_click(() => action())
       .child(label);
-    const code = (s) => div().px(4).rounded(3).bg(t.raised).text_color(t.foreground).child(s);
+    const win = windows();
+    // Its variables: $env:NAME in PowerShell (Windows), $NAME in sh.
+    const code = (s) => div().px(4).rounded(3).bg(t.raised).text_color(t.foreground).child(win ? `$env:${s}` : `$${s}`);
     const label = (s) => div().text_size(11.5).text_color(t.dim).child(s);
     const m = this.matches;
     const found = !files.length ? "Matched as in .gitignore: a name without / in any folder, with / from the top. Only files git doesn't track; node_modules is skipped."
@@ -119,7 +122,7 @@ export class Setup {
       .bg(t.popover)
       .text_size(13)
       .child(div().font_semibold().text_color(t.foreground).child(`Setup for ${p.slug ?? ""}`))
-      .child(div().text_color(t.muted).child("Every new worktree of this repo gets these before its agent starts: the files are copied in from the main checkout, then the script runs in a setup tab, in your shell, from the worktree's folder."))
+      .child(div().text_color(t.muted).child(`Every new worktree of this repo gets these before its agent starts: the files are copied in from the main checkout, then the script runs in a setup tab, ${win ? "in PowerShell" : "in your shell"}, from the worktree's folder.`))
       .child(v_flex().gap(5)
         .child(label("Files to copy from the main checkout"))
         .child(Input.new(this.files).h(32).px(10).items_center().rounded(6).border(1)
@@ -128,12 +131,12 @@ export class Setup {
       .child(v_flex().gap(5).flex_1().min_h(0)
         .child(h_flex().flex_wrap().gap(4).items_center().text_size(11.5).text_color(t.dim)
           .child("Script ·")
-          .child(code("$HERDR_REPO_ROOT")).child("the main checkout ·")
-          .child(code("$HERDR_WORKTREE")).child("·").child(code("$HERDR_BRANCH")).child("·").child(code("$HERDR_REPO")))
+          .child(code("HERDR_REPO_ROOT")).child("the main checkout ·")
+          .child(code("HERDR_WORKTREE")).child("·").child(code("HERDR_BRANCH")).child("·").child(code("HERDR_REPO")))
         .child(div().flex_1().min_h(0).rounded(6).border(1).border_color(t.input).bg(t.background).overflow_hidden()
           .child(Editor.new(this.editor).font_family(settings().font_family ?? "JetBrains Mono").text_size(13).size_full())))
       .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().text_size(11).text_color(t.dim).child(changed ? "⌘S save · esc discard" : "esc close"))
+        .child(div().flex_1().text_size(11).text_color(t.dim).child(changed ? `${win ? "ctrl+S" : "⌘S"} save · esc discard` : "esc close"))
         .when(Boolean(this.saved) || this.savedFiles.length > 0, (el) => el.child(button("remove", "Remove", false, () => { this.editor.set_value(""); this.files.set_value(""); this.save(); })))
         .child(button("cancel", "Cancel", false, () => this.close()))
         .child(button("save", "Save", true, () => this.save())));

@@ -10,7 +10,7 @@ async function gh(args) {
   let r;
   try { r = await exec("gh", args, { timeout: 30000 }); }
   catch (error) {
-    throw new Error(/time/i.test(String(error?.message ?? error)) ? "GitHub didn't answer in time." : "Couldn't run gh, the GitHub CLI (brew install gh, then gh auth login).");
+    throw new Error(/time/i.test(String(error?.message ?? error)) ? "GitHub didn't answer in time." : "Couldn't run gh, the GitHub CLI (install it, then gh auth login).");
   }
   if (r.code !== 0) throw new Error((r.stderr || r.stdout || "gh failed.").trim().split("\n")[0]);
   return JSON.parse(r.stdout);

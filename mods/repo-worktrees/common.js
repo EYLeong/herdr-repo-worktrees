@@ -2,6 +2,7 @@
 
 import { div, svg } from "gpui-kit";
 import { panes } from "herdr";
+import { norm } from "./git.js";
 
 export const ICON = (name) => `mods/repo-worktrees/icons/${name}.svg`;
 // Set by the dialogs after they change a repo ({ at, main }): the sidebar reads that repo again.
@@ -36,7 +37,7 @@ export function tracked(value) {
 // Where a space is now: its first terminal's live folder, else where it was made.
 export function place(s, ps = panes()) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || null;
+  return norm(ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || null);
 }
 
 export const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };

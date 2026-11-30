@@ -5,7 +5,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar } from "gpui-base";
 import { props, closeOverlay, theme, shared, setShared, pickFolder, checking } from "herdr";
-import { readRepo, readAll, scan, tilde } from "./git.js";
+import { readRepo, readAll, scan, tilde, norm } from "./git.js";
 import { ICON, TRACKED, tracked } from "./common.js";
 
 // As the sidebar groups them: by GitHub owner, repos not on GitHub last, then by name.
@@ -56,7 +56,7 @@ export class Track {
   // A repo outside the roots, from the system's folder picker.
   add(cx) {
     cx.spawn(async (cx) => {
-      const folder = await pickFolder({ prompt: "Track" });
+      const folder = norm(await pickFolder({ prompt: "Track" }));
       if (!folder) return;
       const repo = await readRepo(folder).catch(() => null);
       if (!repo) {

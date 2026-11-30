@@ -9,6 +9,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, theme, spaces, setShared, readTextFile, checking, exec, hc } from "herdr";
 import { git, inside, tilde, base } from "./git.js";
 import { ICON, BUMP, place } from "./common.js";
+import { windows, ps, psq, psArgs } from "./win.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -62,7 +63,7 @@ export class Remove {
       this.busy = true;
       this.error = "";
       cx.notify();
-      try { this.error = await this.remove(); }
+      try { this.error = await this.remove(cx); }
       catch (error) { this.error = String(error?.message ?? error); }
       this.busy = false;
       if (!this.error) this.close();
@@ -70,13 +71,14 @@ export class Remove {
     });
   }
 
-  async remove() {
+  async remove(cx) {
     const p = props();
     const inThere = this.spaces();
     // Deleting the files is the slow part, so the folder moves aside first (a rename, at once)
     // under a hidden name beside it, and is deleted in the background once git has let it go.
     const parent = p.path.replace(/\/+$/, "").replace(/\/[^/]+$/, "");
     const aside = p.missing ? null : `${parent}/.${base(p.path)}.removing-${Date.now()}`;
+    if (windows()) return this.removeWindows(p, inThere, parent, aside, cx);
     if (aside) {
       const mv = await exec("mv", [p.path, aside]);
       if (mv.code !== 0) return (mv.stderr || "").trim() || `Couldn't move ${tilde(p.path)} aside.`;
@@ -99,6 +101,51 @@ export class Remove {
       }
     }
     return "";
+  }
+
+  // Windows: a folder can't be renamed while a program has it as its current folder (a shell in
+  // one of its spaces), so its spaces close first and the rename is tried again for a few seconds
+  // while they end. If it still can't be moved aside (an editor watching it, say), git deletes it
+  // in place, which is slower.
+  async removeWindows(p, inThere, parent, aside, cx) {
+    for (const s of inThere) run("space.close", { id: s.id, confirmed: true });
+    let moved = false;
+    for (let i = 0; aside && !moved && i < 10; i++) {
+      if (i) await new Promise((resolve) => cx.timer.after(300, () => resolve()));
+      moved = (await ps(`Rename-Item -LiteralPath ${psq(p.path)} -NewName ${psq(base(aside))}`).catch(() => null))?.code === 0;
+    }
+    const r = await git(p.main, ["worktree", "remove", "--force", p.path], 600000);
+    if (!r.ok) {
+      if (moved) await ps(`Rename-Item -LiteralPath ${psq(aside)} -NewName ${psq(base(p.path))}`).catch(() => null);
+      return r.err || "git worktree remove failed.";
+    }
+    if (moved) this.sweepWindows(aside, parent);
+    setShared(BUMP, { at: Date.now(), main: p.main });
+    if (this.deleteBranch && p.branch) {
+      const b = await git(p.main, ["branch", "-D", p.branch]);
+      if (!b.ok) {
+        this.deleteBranch = false;
+        return `The worktree is gone, but ${p.branch} stays: ${b.err}`;
+      }
+    }
+    return "";
+  }
+
+  // As sweep(), in PowerShell. rmdir is the quickest delete, but cmd would split a path at
+  // & | < > ^ ( ) % !, so those go to Remove-Item.
+  sweepWindows(aside, parent) {
+    const script = [
+      "$ErrorActionPreference = 'Continue'",
+      "function Drop($p) {",
+      "  if (-not (Test-Path -LiteralPath $p)) { return }",
+      "  if ($p -notmatch '[&|<>^()%!]') { cmd /c rmdir /s /q $p }",
+      "  if (Test-Path -LiteralPath $p) { Start-Sleep 3; Remove-Item -LiteralPath $p -Recurse -Force }",
+      "}",
+      `Drop ${psq(aside.replace(/\//g, "\\"))}`,
+      `Get-ChildItem -LiteralPath ${psq(parent)} -Directory -Force -Filter '.*.removing-*' | ForEach-Object { Drop $_.FullName }`,
+    ].join("\n");
+    const here = () => ps(script, { timeout: 600000 }).catch(() => {});
+    hc(["run", "--bg", "--rm", "--no-notify", "--", "powershell", ...psArgs(script)]).then((r) => { if (r.code !== 0) here(); }, here);
   }
 
   // Deletes the moved folder in herdr-core, so it goes on after this dialog (or the window)

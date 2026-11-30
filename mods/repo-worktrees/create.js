@@ -11,6 +11,7 @@ import { git, branches, defaultBase, worktreeRoot, slug, tilde, writeFile, insid
 import { ICON, BUMP, START, setupOf, filesOf, place } from "./common.js";
 import { openPRs, findPR, prRef, localBranch, prCheckout } from "./pr.js";
 import { workflowList, workflowArgv, chainOf } from "./workflows.js";
+import { windows, psq } from "./win.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
@@ -58,6 +59,58 @@ function runner({ repo, path, branch, script, agent, name }) {
     'if "$app" do tab.new "$agent" >/dev/null; then printf \'%s started in the next tab.\\n\' "$name"; else printf \'Could not start %s.\\n\' "$name"; fi',
     "",
   ].join("\n");
+}
+
+// The setup tab's program on Windows: runner() in PowerShell. The setup script is a .ps1 too.
+// Windows PowerShell splits a native program's argument that holds both quotes and spaces (the
+// agent's JSON, with its task), so herdr-app starts through .NET with its command line quoted as
+// Windows programs parse it: backslashes before a quote doubled and the quote escaped.
+function runnerPs({ repo, path, branch, script, agent, name }) {
+  return String.raw`# Herdr's worktree setup for ${repo.slug}, written when this worktree was made.
+# Run it again: powershell -ExecutionPolicy Bypass -File <this file>
+$env:HERDR_REPO = ${psq(repo.slug)}
+$env:HERDR_REPO_ROOT = ${psq(repo.main)}
+$env:HERDR_WORKTREE = ${psq(path)}
+$env:HERDR_BRANCH = ${psq(branch)}
+$script = ${psq(script)}
+$agent = ${psq(agent ? JSON.stringify(agent) : "")}
+$name = ${psq(name ?? "")}
+
+Set-Location -LiteralPath $env:HERDR_WORKTREE
+Write-Host ("-- setting up {0} · {1} --" -f $env:HERDR_REPO, $env:HERDR_BRANCH) -ForegroundColor DarkGray
+Write-Host ""
+$global:LASTEXITCODE = 0
+try { & $script; $status = $LASTEXITCODE } catch { Write-Host $_ -ForegroundColor Red; $status = 1 }
+if ($null -eq $status) { $status = 0 }
+Write-Host ""
+if ($status -eq 0) { Write-Host "✓ Setup finished." -ForegroundColor Green } else { Write-Host ("✗ Setup failed (exit {0}). Run it again: powershell -ExecutionPolicy Bypass -File '{1}'" -f $status, $PSCommandPath) -ForegroundColor Red }
+if (-not $agent) { exit $status }
+if ($status -ne 0) {
+  $answer = Read-Host "Start $name anyway? [y/N]"
+  if ($answer -notmatch '^(y|yes)$') { exit $status }
+}
+# This terminal's space; the agent's tab takes the view only if that space is still the one shown.
+$space = $null; $shown = $null
+try { $space = (hc get $env:HC_TERMINAL_ID --json 2>$null | Out-String | ConvertFrom-Json).labels.'herdr.space' } catch {}
+try { $shown = (herdr-app status 2>$null | Out-String | ConvertFrom-Json).space } catch {}
+$json = $agent
+if ($space) {
+  $focus = if ($space -eq $shown) { 'true' } else { 'false' }
+  $json = '{"space":' + (ConvertTo-Json ([string]$space)) + ',"focus":' + $focus + ',' + $agent.Substring(1)
+}
+$started = $false
+try {
+  $psi = New-Object Diagnostics.ProcessStartInfo (Get-Command herdr-app -ErrorAction Stop).Source
+  $psi.Arguments = 'do tab.new "' + (($json -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $p = [Diagnostics.Process]::Start($psi)
+  $null = $p.StandardOutput.ReadToEnd()
+  $p.WaitForExit()
+  $started = $p.ExitCode -eq 0
+} catch {}
+if ($started) { Write-Host "$name started in the next tab." } else { Write-Host "Could not start $name." }
+`.replace(/\n/g, "\r\n");
 }
 
 export class Create {
@@ -431,10 +484,14 @@ export class Create {
     this.say("Preparing setup…", cx);
     const gitDir = await git(path, ["rev-parse", "--absolute-git-dir"]);
     if (!gitDir.ok) return gitDir.err || "Couldn't find the worktree's git folder.";
-    const file = `${gitDir.out}/herdr-setup-script`, program = `${gitDir.out}/herdr-setup.sh`;
-    await writeFile(file, script);
-    await writeFile(program, runner({ repo, path, branch, script: file, agent: launch, name: flow ? `${flow.wf.name} (workflow)` : agent?.name }));
-    run("space.new", { folder: path, ...(launch ? { tab: "setup" } : {}), argv: ["sh", program] });
+    const win = windows();
+    const file = `${gitDir.out}/herdr-setup-script${win ? ".ps1" : ""}`, program = `${gitDir.out}/herdr-setup.${win ? "ps1" : "sh"}`;
+    const setup = { repo, path, branch, script: file, agent: launch, name: flow ? `${flow.wf.name} (workflow)` : agent?.name };
+    await writeFile(file, script, { bom: win });
+    await writeFile(program, win ? runnerPs(setup) : runner(setup), { bom: win });
+    // Windows: PowerShell runs it, inside the tab's shell, which has already set up PATH (fnm's node too).
+    const argv = win ? ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", program] : ["sh", program];
+    run("space.new", { folder: path, ...(launch ? { tab: "setup" } : {}), argv });
     return "";
   }
 
@@ -447,7 +504,6 @@ export class Create {
     else run("space.new", { folder: path });
   }
 
-  // The repo's setup script, in a line: its first command, and a way to edit it.
   // The repo's setup, in a line: the files it copies, its script's first command, and a way to edit it.
   setupLine(r, t) {
     const script = setupOf(shared, r.main);
