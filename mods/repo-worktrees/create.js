@@ -7,8 +7,8 @@
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, ScrollHandle } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, knownAgents, shared, setShared, checking, spaces, panes, notify } from "herdr";
-import { git, branches, defaultBase, worktreeRoot, slug, tilde, writeFile, inside } from "./git.js";
-import { ICON, BUMP, START, setupOf, place } from "./common.js";
+import { git, branches, defaultBase, worktreeRoot, slug, tilde, writeFile, inside, copyFiles } from "./git.js";
+import { ICON, BUMP, START, setupOf, filesOf, place } from "./common.js";
 import { openPRs, findPR, prRef, localBranch, prCheckout } from "./pr.js";
 import { workflowList, workflowArgv, chainOf } from "./workflows.js";
 
@@ -30,8 +30,6 @@ function runner({ repo, path, branch, script, agent, name }) {
     `export HERDR_REPO_ROOT=${q(repo.main)}`,
     `export HERDR_WORKTREE=${q(path)}`,
     `export HERDR_BRANCH=${q(branch)}`,
-    "# For scripts brought over from Conductor.",
-    'export CONDUCTOR_ROOT_PATH="$HERDR_REPO_ROOT" CONDUCTOR_WORKSPACE_PATH="$HERDR_WORKTREE" CONDUCTOR_WORKSPACE_NAME="$(basename "$HERDR_WORKTREE")"',
     `script=${q(script)}`,
     `agent=${q(agent ? JSON.stringify(agent) : "")}`,
     `name=${q(name ?? "")}`,
@@ -410,6 +408,13 @@ export class Create {
     const r = await git(repo.main, add, 600000);
     if (!r.ok) return r.err || "git worktree add failed.";
     setShared(BUMP, { at: Date.now(), main: repo.main });
+    // The repo's files to copy (an .env, say), before anything starts in the worktree.
+    const files = filesOf(shared, repo.main);
+    if (files.length) {
+      this.say("Copying files from the main checkout…", cx);
+      try { await copyFiles(repo.main, path, files); }
+      catch (error) { notify({ title: "Some files weren't copied", body: String(error?.message ?? error), level: "warning" }); }
+    }
     const flow = this.workflow();
     const agent = flow ? null : this.agents.find((a) => a.key === this.start);
     const task = flow ? this.workTask() : this.task.value().trim();
@@ -443,16 +448,19 @@ export class Create {
   }
 
   // The repo's setup script, in a line: its first command, and a way to edit it.
+  // The repo's setup, in a line: the files it copies, its script's first command, and a way to edit it.
   setupLine(r, t) {
     const script = setupOf(shared, r.main);
+    const files = filesOf(shared, r.main);
     const first = script.split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#")) ?? "";
+    const parts = [files.length ? `copies ${files.join(", ")}` : "", script ? `${first} (in a setup tab)` : ""].filter(Boolean);
     return h_flex().gap(8).items_center().text_size(11.5)
       .child(div().flex_none().text_color(t.dim).child("Setup"))
-      .child(div().flex_1().min_w(0).truncate().text_color(script ? t.muted : t.dim)
-        .child(script ? `${first}  ·  runs first, in a setup tab` : "None for this repo"))
+      .child(div().flex_1().min_w(0).truncate().text_color(parts.length ? t.muted : t.dim)
+        .child(parts.length ? parts.join("  ·  ") : "None for this repo"))
       .child(div().id("edit-setup").flex_none().text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
-        .on_click(() => openOverlay({ mod: "repo-worktrees", kind: "dialog", width: 640, height: 460, props: { action: "setup", main: r.main, slug: r.slug } }))
-        .child(script ? "Edit" : "Add"));
+        .on_click(() => openOverlay({ mod: "repo-worktrees", kind: "dialog", width: 640, height: 540, props: { action: "setup", main: r.main, slug: r.slug } }))
+        .child(parts.length ? "Edit" : "Add"));
   }
 
   choose(key, cx) {

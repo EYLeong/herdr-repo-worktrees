@@ -9,7 +9,7 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, shared, setShared, layout, window, props, checking, nextCommand, appHome, home } from "herdr";
 import * as fs from "fs/promises";
 import { readRepo, readAll, scan, inside, expand, tilde, base } from "./git.js";
-import { ICON, BUMP, TRACKED, tracked, setupOf, place, urgent, mark, iconButton } from "./common.js";
+import { ICON, BUMP, TRACKED, tracked, setupOf, filesOf, place, urgent, mark, iconButton } from "./common.js";
 
 const EVERY = 15000; // tracked repos are read again (a branch switched, a worktree made elsewhere), while the window is in front
 const RECHECK = 60000; // a folder outside every tracked repo is asked about again after this
@@ -311,7 +311,7 @@ export class Sidebar {
   }
 
   setup(r) {
-    openOverlay({ mod: "repo-worktrees", kind: "dialog", width: 640, height: 460, props: { action: "setup", main: r.main, slug: r.slug } });
+    openOverlay({ mod: "repo-worktrees", kind: "dialog", width: 640, height: 540, props: { action: "setup", main: r.main, slug: r.slug } });
   }
 
   create(main) {
@@ -374,7 +374,7 @@ export class Sidebar {
       .when(!open && !hovered && worktrees > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(worktrees))))
       .when(hovered, (el) => el
         .child(iconButton(`new-${r.main}`, "plus", `New worktree of ${r.slug}`, t, () => this.create(r.main)))
-        .child(iconButton(`setup-${r.main}`, "terminal", setupOf(shared, r.main) ? "Edit setup script…" : "Add a setup script…", t, () => this.setup(r)))
+        .child(iconButton(`setup-${r.main}`, "terminal", setupOf(shared, r.main) || filesOf(shared, r.main).length ? "Edit setup…" : "Add setup (files to copy, a script)…", t, () => this.setup(r)))
         .child(iconButton(`untrack-${r.main}`, "x", "Stop tracking (nothing is deleted)", t, () => this.track(r.main, false))));
   }
 

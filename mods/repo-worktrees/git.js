@@ -139,94 +139,37 @@ export async function writeFile(path, text) {
   if (r.code !== 0) throw new Error(r.stderr.trim() || `Couldn't write ${path}.`);
 }
 
-// --- Conductor's setup script for a repo, to start from
+// --- Files copied into each new worktree from the main checkout
 
-// A TOML string value at `at`: "basic" (with escapes), 'literal', or their """multi-line""" forms.
-function tomlString(text, at) {
-  const unescape = (s) => s.replace(/\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|\r?\n\s*|.)/g, (_, e) => {
-    if (e[0] === "u" || e[0] === "U") return String.fromCodePoint(parseInt(e.slice(1), 16));
-    if (e[0] === "\n" || e[0] === "\r") return ""; // a line-ending backslash joins the lines
-    return { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", '"': '"', "\\": "\\" }[e] ?? e;
+// Patterns as in .gitignore, as git pathspecs: one without a slash matches in every folder
+// (".env.development" finds backend/.env.development), one with a slash is from the top, and a
+// trailing slash means everything under that folder.
+export function fileSpecs(patterns) {
+  return patterns.map((g) => {
+    let p = g.trim().replace(/^\.\//, "");
+    const anchored = p.startsWith("/") || p.replace(/\/$/, "").includes("/");
+    p = p.replace(/^\//, "");
+    if (p.endsWith("/")) p += "**";
+    return `:(glob)${anchored ? "" : "**/"}${p}`;
   });
-  for (const [quote, basic] of [['"""', true], ["'''", false]]) {
-    if (!text.startsWith(quote, at)) continue;
-    const end = text.indexOf(quote, at + 3);
-    if (end < 0) return null;
-    const body = text.slice(at + 3, end).replace(/^\r?\n/, "");
-    return basic ? unescape(body) : body;
-  }
-  if (text[at] === "'") {
-    const end = text.indexOf("'", at + 1);
-    return end < 0 ? null : text.slice(at + 1, end);
-  }
-  if (text[at] === '"') {
-    let i = at + 1;
-    while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
-    return i >= text.length ? null : unescape(text.slice(at + 1, i));
-  }
-  return null;
 }
 
-// `key`'s value in TOML `section` (null: before any section): a string, or an array's strings.
-function tomlValue(text, section, key) {
-  let current = null, i = 0;
-  while (i <= text.length) {
-    const end = text.indexOf("\n", i);
-    const line = text.slice(i, end < 0 ? text.length : end);
-    const header = /^\s*\[\s*([^\]]+?)\s*\]\s*(#.*)?$/.exec(line);
-    if (header) current = header[1].replace(/"/g, "");
-    else if (current === section) {
-      const m = new RegExp(`^\\s*"?${key}"?\\s*=\\s*`).exec(line);
-      if (m) {
-        const at = i + m[0].length;
-        if (text[at] !== "[") return tomlString(text, at);
-        const close = text.indexOf("]", at);
-        const out = [];
-        for (let j = at + 1; j < close; j++) {
-          if (text[j] !== '"' && text[j] !== "'") continue;
-          const s = tomlString(text, j);
-          if (s === null) break;
-          out.push(s);
-          j = text.indexOf(text[j], j + 1);
-        }
-        return out;
-      }
-    }
-    if (end < 0) break;
-    i = end + 1;
-  }
-  return null;
+// The main checkout's files that match and that git doesn't track (tracked ones come with the
+// branch): their paths from its top. node_modules is skipped.
+export async function matchFiles(main, patterns) {
+  const list = patterns.map((p) => p.trim()).filter(Boolean);
+  if (!list.length) return [];
+  const r = await git(main, ["-c", "core.quotePath=false", "ls-files", "--others", "--", ...fileSpecs(list), ":(exclude,glob)**/node_modules/**"], 30000);
+  if (!r.ok) throw new Error(r.err || "git ls-files failed.");
+  return r.out.split("\n").filter(Boolean);
 }
 
-// Conductor copies files matching file_include_globs from the main checkout; the same as lines of shell.
-function copyLines(globs) {
-  const lines = globs.map((g) => {
-    const quoted = `'${g.replace(/'/g, "'\\''")}'`;
-    if (!/[*?[]/.test(g)) return `[ -e "$HERDR_REPO_ROOT"/${quoted} ] && mkdir -p "$(dirname ${quoted})" && cp -R "$HERDR_REPO_ROOT"/${quoted} ${quoted}`;
-    return `(cd "$HERDR_REPO_ROOT" && for f in ${g}; do [ -e "$f" ] && mkdir -p "$HERDR_WORKTREE/$(dirname "$f")" && cp -R "$f" "$HERDR_WORKTREE/$f"; done)`;
-  });
-  return lines.length ? `# Files Conductor copied from the main checkout (file_include_globs):\n${lines.join("\n")}\n\n` : "";
-}
-
-// The setup script Conductor keeps for this repo, if any: { file, script }.
-export async function conductorSetup(main) {
-  for (const file of [".conductor/settings.local.toml", ".conductor/settings.toml", "conductor.json"]) {
-    const text = await readTextFile(`${main}/${file}`).catch(() => null);
-    if (!text) continue;
-    let script = null, globs = [];
-    if (file.endsWith(".json")) {
-      try {
-        const d = JSON.parse(text);
-        script = d?.scripts?.setup ?? null;
-        globs = d?.file_include_globs ?? [];
-      } catch { continue; }
-    } else {
-      script = tomlValue(text, "scripts", "setup");
-      globs = tomlValue(text, null, "file_include_globs") ?? [];
-    }
-    if (typeof globs === "string") globs = globs.split(",");
-    globs = (Array.isArray(globs) ? globs : []).map((g) => String(g).trim()).filter(Boolean);
-    if (typeof script === "string" && script.trim()) return { file, script: copyLines(globs) + script.trim() + "\n" };
+// Copies them into a new worktree, each to the same place: the paths copied.
+export async function copyFiles(main, dest, patterns) {
+  const files = await matchFiles(main, patterns);
+  for (const f of files) {
+    const r = await exec("sh", ["-c", 'mkdir -p "$(dirname "$2")" && cp -p "$1" "$2"', "sh", `${main}/${f}`, `${dest}/${f}`]);
+    if (r.code !== 0) throw new Error((r.stderr || "").trim() || `Couldn't copy ${f}.`);
   }
-  return null;
+  return files;
 }

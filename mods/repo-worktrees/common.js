@@ -19,6 +19,16 @@ export function setupOf(shared, main) {
   return all && typeof all === "object" && typeof all[main] === "string" ? all[main] : "";
 }
 
+// Each repo's files to copy into every new worktree from its main checkout, by its main
+// checkout's path: patterns as in .gitignore (see fileSpecs in git.js).
+export const FILES = "repo-worktrees.files";
+
+export function filesOf(shared, main) {
+  const all = shared(FILES);
+  const list = all && typeof all === "object" ? all[main] : null;
+  return Array.isArray(list) ? list.filter((p) => typeof p === "string" && p.trim()) : [];
+}
+
 export function tracked(value) {
   return Array.isArray(value) ? value.filter((x) => typeof x === "string") : [];
 }

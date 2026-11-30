@@ -4,7 +4,8 @@ A sidebar that lists your git repos and their worktrees instead of a flat list o
 space per worktree. Each tracked repo shows its main checkout and every worktree, with the
 agent status of the spaces working in them. From the sidebar you make a worktree (from a new
 branch, an existing branch, or a GitHub pull request), open it with a shell, an agent or a
-workflow, run a per-repo setup script first, and remove it again without waiting for its files
+workflow, have it set up first (files like an `.env` copied in from the main checkout, then a
+per-repo script), and remove it again without waiting for its files
 to be deleted.
 
 ![Worktrees](preview.png)
@@ -20,7 +21,7 @@ The mod fills one sidebar block, on the theme's `chrome` background at 13px.
   repos with no GitHub remote. Owners are sorted by name, other repos last.
 - **Repo rows** (28px, rounded 8): a chevron (11px), the repo name in medium weight. Folded,
   the row shows its spaces' most urgent agent status and its worktree count. Hovered, it
-  shows three 20px icon buttons: *New worktree* (+), *Setup script* (terminal) and *Stop
+  shows three 20px icon buttons: *New worktree* (+), *Setup* (terminal) and *Stop
   tracking* (×, nothing is deleted).
 - **Checkout rows** (28px, indented 23px): a folder icon for the main checkout, a branch
   icon for worktrees, then the space's name if it was named (with the branch after it in
@@ -75,12 +76,20 @@ The mod fills one sidebar block, on the theme's `chrome` background at 13px.
     `workflows` mod is installed, with an optional first message (a workflow's task). The
     last choice is remembered.
   - Enter creates; Tab moves between fields; Esc cancels.
-- **Setup script** (dialog, 640×460): a shell script per repo, run in every new worktree of
-  it before the agent starts, with `$HERDR_REPO_ROOT`, `$HERDR_WORKTREE`, `$HERDR_BRANCH` and
-  `$HERDR_REPO` (and Conductor's variable names). If the repo has a Conductor setup
-  (`.conductor/settings*.toml` or `conductor.json`), it offers to import it. ⌘S saves. A new
-  worktree of that repo opens a *setup* tab that runs it; the agent's tab opens only once it
-  succeeds (or when you say to start anyway).
+- **Setup** (dialog, 640×540, from a repo row's terminal button or New worktree's *Setup*
+  line): what every new worktree of the repo gets before its agent starts.
+  - *Files to copy from the main checkout*: patterns, comma-separated, as in `.gitignore`. A
+    name without `/` matches in any folder (`.env.development` finds
+    `backend/.env.development`), one with `/` is from the top, and a trailing `/` means a
+    folder's contents. Only files git doesn't track are copied (tracked ones come with the
+    branch), each to the same place, and `node_modules` is skipped. A line under the field
+    says what they match now ("Copies backend/.env.development").
+  - *Script*: a shell script, with `$HERDR_REPO_ROOT` (the main checkout), `$HERDR_WORKTREE`,
+    `$HERDR_BRANCH` and `$HERDR_REPO`.
+  - ⌘S saves; *Remove* clears both. A new worktree gets its files copied first, before its
+    space opens (if a copy fails, a warning toast says so and it goes on). With a script, the
+    space opens on a *setup* tab that runs it, and the agent's tab opens only once it succeeds
+    (or when you say to start anyway).
 - **Remove worktree** (dialog, 480×330, from a worktree row's bin): says what's lost first
   (changed or untracked files; with *Also delete the local branch*, commits no remote has).
   Locked worktrees are refused. Remove takes about a second: the folder is renamed aside
@@ -100,10 +109,11 @@ The mod fills one sidebar block, on the theme's `chrome` background at 13px.
 - **Files:** `main.js` picks the view from `props().action`: the sidebar (`sidebar.js`), or a
   dialog: `new` (`create.js`, `pr.js`), `remove` (`remove.js`), `repos` (`track.js`),
   `setup` (`setup.js`). `git.js` reads repos (`git worktree list --porcelain`, remotes) and
-  Conductor setups; `common.js` holds shared bits; `workflows.js` finds workflows. Icons are
+  finds and copies the files to copy (`git ls-files --others` with `:(glob)` pathspecs);
+  `common.js` holds shared bits; `workflows.js` finds workflows. Icons are
   one-colour SVGs (Lucide) in `icons/`.
 - **Shared state:** `repo-worktrees.repos` (tracked main checkouts), `repo-worktrees.setup`
-  (main checkout → script), `repo-worktrees.start` (last Open with), `repo-worktrees.bump`
+  (main checkout → script), `repo-worktrees.files` (main checkout → patterns to copy), `repo-worktrees.start` (last Open with), `repo-worktrees.bump`
   (a dialog changed a repo: read it again), and `space.colors`.
 - **herdr:** `spaces`, `panes`, `layout`, `window`, `props`, `shared`/`setShared`, `run`,
   `openOverlay`/`closeOverlay`, `nextCommand`, `knownAgents`, `exec`, `hc`, `readTextFile`,
@@ -144,6 +154,9 @@ The mod fills one sidebar block, on the theme's `chrome` background at 13px.
 - In Pull request mode, the repo's open PRs are listed; clicking one folds the list into it,
   and Enter creates a worktree on the PR's branch (`git rev-parse --abbrev-ref @{u}` is
   `origin/<branch>` for a PR from the same repo).
+- With `.env.local` in *Files to copy* and that file in a subfolder of the main checkout (and
+  ignored by git), a new worktree has it in the same subfolder; the Setup dialog's line names
+  it beforehand.
 - With a setup script, a new worktree opens a *setup* tab that runs it, and the chosen agent
   starts in the next tab after it succeeds.
 - Remove closes the worktree's space and the dialog within about a second; the worktree is
