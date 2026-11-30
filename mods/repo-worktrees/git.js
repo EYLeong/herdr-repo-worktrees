@@ -2,17 +2,26 @@
 // GitHub repo each one is. Everything here runs on this computer.
 
 import { exec, readTextFile, appHome, home } from "herdr";
+import * as fs from "fs/promises";
+import { windows, ps, psq, writeFileWin } from "./win.js";
+
+// Windows: paths go as git writes them (C:/Users/...): home() has backslashes, and exec
+// refuses a cwd with them.
+export const norm = (p) => (typeof p === "string" ? p.replace(/\\/g, "/").replace(/^([a-z]):/, (_, d) => `${d.toUpperCase()}:`) : p);
+const HOME = () => norm(home()).replace(/\/$/, "");
+export const absolute = (p) => p.startsWith("/") || /^[A-Za-z]:\//.test(p);
 
 export async function git(cwd, args, timeout) {
-  const r = await exec("git", args, { cwd, ...(timeout ? { timeout } : {}) });
+  const r = await exec("git", args, { cwd: norm(cwd), ...(timeout ? { timeout } : {}) });
   return { ok: r.code === 0, out: (r.stdout ?? "").replace(/\s+$/, ""), err: (r.stderr || r.stdout || "").trim() };
 }
 
 export const base = (path) => path.replace(/\/+$/, "").split("/").pop();
-export const inside = (path, dir) => path === dir || path.startsWith(dir + "/");
-export const expand = (path) => (path === "~" || path.startsWith("~/") ? home().replace(/\/$/, "") + path.slice(1) : path).replace(/\/+$/, "");
+export const inside = (path, dir) => { path = norm(path); dir = norm(dir); return path === dir || path.startsWith(dir + "/"); };
+export const expand = (path) => norm(path === "~" || path.startsWith("~/") ? HOME() + path.slice(1) : path).replace(/\/+$/, "");
 export const tilde = (path) => {
-  const h = home().replace(/\/$/, "");
+  path = norm(path);
+  const h = HOME();
   return path && inside(path, h) ? `~${path.slice(h.length)}` : path;
 };
 
@@ -24,9 +33,26 @@ export function github(url) {
 
 // Folders directly in `root` that hold a checkout (a .git folder or file).
 export async function scan(root) {
+  if (windows()) return scanWindows(root);
   try {
     const r = await exec("sh", ["-c", 'for d in "$1"/*/; do [ -e "$d.git" ] && printf "%s\\n" "${d%/}"; done; exit 0', "sh", root]);
     return r.code === 0 ? r.stdout.split("\n").filter(Boolean) : [];
+  } catch { return []; }
+}
+
+// Windows: Herdr's fs lists folders under the home folder; PowerShell lists them anywhere else.
+async function scanWindows(root) {
+  try {
+    if (!(await fs.exists(root))) return [];
+    const out = [];
+    for (const d of await fs.readdir(root, { withFileTypes: true })) {
+      if (d.isDirectory() && !d.name.startsWith(".") && (await fs.exists(`${root}/${d.name}/.git`))) out.push(`${root}/${d.name}`);
+    }
+    return out;
+  } catch {} // outside the home folder
+  try {
+    const r = await ps(`Get-ChildItem -LiteralPath ${psq(root)} -Directory | Where-Object { -not $_.Name.StartsWith('.') -and (Test-Path -LiteralPath (Join-Path $_.FullName '.git')) } | ForEach-Object { $_.FullName }`);
+    return r.code === 0 ? r.stdout.split("\n").filter(Boolean).map(norm) : [];
   } catch { return []; }
 }
 
@@ -119,7 +145,7 @@ export async function worktreeRoot() {
   const directory = (raw === null ? {} : JSON.parse(raw))?.worktrees?.directory ?? "~/.herdr/worktrees";
   if (typeof directory !== "string" || !directory.trim()) throw new Error("worktrees.directory must be a non-empty path.");
   const path = expand(directory.trim());
-  if (!path.startsWith("/")) throw new Error("worktrees.directory must be an absolute path or start with ~/.");
+  if (!absolute(path)) throw new Error("worktrees.directory must be an absolute path or start with ~/.");
   return path;
 }
 
@@ -134,7 +160,9 @@ export function slug(branch) {
 }
 
 // Writes a file anywhere this user can (writeTextFile is for the app's own folder).
-export async function writeFile(path, text) {
+// `bom` (Windows): with a byte order mark, which Windows PowerShell needs to read a .ps1 as UTF-8.
+export async function writeFile(path, text, { bom = false } = {}) {
+  if (windows()) return writeFileWin(path, text, { bom });
   const r = await exec("sh", ["-c", 'printf "%s" "$2" > "$1"', "sh", path, text]);
   if (r.code !== 0) throw new Error(r.stderr.trim() || `Couldn't write ${path}.`);
 }
@@ -167,6 +195,18 @@ export async function matchFiles(main, patterns) {
 // Copies them into a new worktree, each to the same place: the paths copied.
 export async function copyFiles(main, dest, patterns) {
   const files = await matchFiles(main, patterns);
+  if (windows()) {
+    // One PowerShell run for them all; Copy-Item keeps the modified time, as cp -p does.
+    if (!files.length) return files;
+    const list = (root) => files.map((f) => psq(`${norm(root)}/${f}`)).join(", ");
+    const r = await ps(`$from = @(${list(main)}); $to = @(${list(dest)})
+for ($i = 0; $i -lt $from.Count; $i++) {
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to[$i]) | Out-Null
+  Copy-Item -LiteralPath $from[$i] -Destination $to[$i] -Force
+}`);
+    if (r.code !== 0) throw new Error(r.stderr.trim() || "Couldn't copy the files.");
+    return files;
+  }
   for (const f of files) {
     const r = await exec("sh", ["-c", 'mkdir -p "$(dirname "$2")" && cp -p "$1" "$2"', "sh", `${main}/${f}`, `${dest}/${f}`]);
     if (r.code !== 0) throw new Error((r.stderr || "").trim() || `Couldn't copy ${f}.`);
