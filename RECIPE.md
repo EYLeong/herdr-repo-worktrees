@@ -74,7 +74,9 @@ The mod fills one sidebar block, on the theme's `chrome` background at 13px.
     to Pull request.
   - **Open with:** Shell, each installed agent (`knownAgents`), and each workflow when the
     `workflows` mod is installed, with an optional first message (a workflow's task). The
-    last choice is remembered.
+    last choice is remembered. A workflow that makes stacked PRs also asks how many
+    (*Stages*, 1–20, default 2, passed to its runner as `--stages`): the new worktree is
+    stage 1, and the workflow makes a worktree for each later stage.
   - Enter creates; Tab moves between fields; Esc cancels.
 - **Setup** (dialog, 640×540, from a repo row's terminal button or New worktree's *Setup*
   line): what every new worktree of the repo gets before its agent starts.

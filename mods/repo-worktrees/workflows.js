@@ -13,17 +13,26 @@ export async function workflowList() {
   const out = await Promise.all(names.map(async (n) => {
     try {
       const wf = JSON.parse(await fs.readFile(`${dir}/${n}`, "utf8"));
-      return wf?.name && Array.isArray(wf.steps) && wf.steps.length ? { id: n.slice(0, -5), file: `${dir}/${n}`, wf } : null;
+      return wf?.name && Array.isArray(wf.steps) && (wf.steps.length || stacked(wf)) ? { id: n.slice(0, -5), file: `${dir}/${n}`, wf } : null;
     } catch { return null; }
   }));
   return out.filter(Boolean).sort((a, b) => a.wf.name.localeCompare(b.wf.name));
 }
 
-// As the workflows mod's runArgv: `agents` (knownAgents()) so programs.json's `run` starts each agent.
-export function workflowArgv(item, task, { base, agents } = {}) {
-  const used = new Set(item.wf.steps.map((s) => s.agent));
+// A workflow that makes stacked PRs: its steps for each stage, in a worktree of its own.
+export const stacked = (wf) => Boolean(wf?.stages?.each?.length);
+const stepsOf = (wf) => [...(wf.steps ?? []), ...(wf.stages?.each ?? []), ...(wf.stages?.after ?? [])];
+
+// As the workflows mod's runArgv: `agents` (knownAgents()) so programs.json's `run` starts each
+// agent; `stages`, how many stacked PRs.
+export function workflowArgv(item, task, { base, agents, stages } = {}) {
+  const used = new Set(stepsOf(item.wf).map((s) => s.agent));
   const runs = Object.fromEntries((agents ?? []).filter((a) => used.has(a.key) && a.run?.length).map((a) => [a.key, a.run]));
-  return ["node", `${appHome()}/mods/workflows/runner.mjs`, item.file, "--task", task ?? "", ...(base ? ["--base", base] : []), ...(Object.keys(runs).length ? ["--agents", JSON.stringify(runs)] : [])];
+  return ["node", `${appHome()}/mods/workflows/runner.mjs`, item.file, "--task", task ?? "", ...(base ? ["--base", base] : []),
+    ...(stacked(item.wf) ? ["--stages", String(stages ?? 2)] : []),
+    ...(Object.keys(runs).length ? ["--agents", JSON.stringify(runs)] : [])];
 }
 
-export const chainOf = (wf) => wf.steps.map((s) => `${s.name} · ${s.model || s.agent}`).join(" → ");
+const named = (list) => (list ?? []).map((s) => `${s.name} · ${s.model || s.agent}`);
+export const chainOf = (wf) => (!stacked(wf) ? named(wf.steps).join(" → ")
+  : [...named(wf.steps), `each stage: ${named(wf.stages.each).join(" → ")}`, ...named(wf.stages.after)].join(" → "));

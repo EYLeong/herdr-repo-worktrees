@@ -10,7 +10,7 @@ import { run, props, closeOverlay, openOverlay, theme, knownAgents, shared, setS
 import { git, branches, defaultBase, worktreeRoot, slug, tilde, writeFile, inside, copyFiles } from "./git.js";
 import { ICON, BUMP, START, setupOf, filesOf, place } from "./common.js";
 import { openPRs, findPR, prRef, localBranch, prCheckout } from "./pr.js";
-import { workflowList, workflowArgv, chainOf } from "./workflows.js";
+import { workflowList, workflowArgv, chainOf, stacked } from "./workflows.js";
 import { windows, psq } from "./win.js";
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -178,6 +178,10 @@ export class Create {
     this.task.on("submit", (_e, cx) => this.go(cx));
     this.wfTask = input("wftask", "what should the workflow do?");
     this.wfTask.on("submit", (_e, cx) => this.go(cx));
+    // How many stacked PRs, for a workflow that makes them.
+    this.stageCount = input("stages", "2");
+    this.stageCount.set_value("2");
+    this.stageCount.on("submit", (_e, cx) => this.go(cx));
     this.workflows = [];
 
     if (this.repo) this.load(cx);
@@ -366,6 +370,7 @@ export class Create {
     // Until the branches are read there's no base yet: HEAD would be the main checkout's branch.
     if (this.busy || !this.repo || !this.refs) return;
     if (this.workflow() && !this.workTask()) { this.error = "Say what the workflow should do."; cx.notify(); return; }
+    if (stacked(this.workflow()?.wf) && !this.stages()) { this.error = "Stages: a whole number from 1 to 20."; cx.notify(); return; }
     cx.spawn(async (cx) => {
       this.busy = true;
       this.error = "";
@@ -390,6 +395,12 @@ export class Create {
   }
 
   // A workflow's task: what was typed, else the PR picked.
+  // The stages asked for (stacked PRs), or null if that isn't a number from 1 to 20.
+  stages() {
+    const n = Number(this.stageCount.value().trim() || "2");
+    return Number.isInteger(n) && n >= 1 && n <= 20 ? n : null;
+  }
+
   workTask() {
     const typed = this.wfTask.value().trim();
     if (typed || this.mode !== "pr") return typed;
@@ -472,7 +483,7 @@ export class Create {
     const agent = flow ? null : this.agents.find((a) => a.key === this.start);
     const task = flow ? this.workTask() : this.task.value().trim();
     // A workflow runs in a tab named after it, which opens each step's agent in a tab of its own.
-    const launch = flow ? { folder: path, name: flow.wf.name, argv: workflowArgv(flow, task, { base, agents: this.agents }) }
+    const launch = flow ? { folder: path, name: flow.wf.name, argv: workflowArgv(flow, task, { base, agents: this.agents, stages: this.stages() }) }
       : agent ? { folder: path, argv: agent.run, ...(task ? { task } : {}) } : null;
     const script = setupOf(shared, repo.main);
     // Unnamed, so the space follows its checkout's folder.
@@ -555,7 +566,7 @@ export class Create {
     // Tab walks the fields shown.
     if (e.key === "tab") {
       const first = this.mode === "pr" ? (this.chosen ? [] : [["pr", this.prFilter]]) : [["branch", this.branch], ...(this.plan()?.kind === "new" || !this.plan() ? [["base", this.base]] : [])];
-      const fields = [...first, ...(this.start !== "shell" ? [this.workflow() ? ["wftask", this.wfTask] : ["task", this.task]] : [])];
+      const fields = [...first, ...(this.start !== "shell" ? [this.workflow() ? ["wftask", this.wfTask] : ["task", this.task]] : []), ...(stacked(this.workflow()?.wf) ? [["stages", this.stageCount]] : [])];
       cx.stop_propagation();
       if (!fields.length) return;
       const i = fields.findIndex(([name]) => name === this.focusedOn);
@@ -784,6 +795,10 @@ export class Create {
       .when(Boolean(flow), (el) => el.child(div().text_size(11.5).text_color(t.muted).truncate()
         .child(`Workflow: ${chainOf(flow.wf)}${pr && !this.wfTask.value().trim() ? "  ·  task: the PR" : ""}`)))
       .when(start !== "shell", (el) => el.child(flow ? this.field(this.wfTask, "wftask", t) : this.field(this.task, "task", t)))
+      .when(stacked(flow?.wf), (el) => el.child(h_flex().gap(10).items_center()
+        .child(this.label("Stages", t))
+        .child(div().w(64).flex_none().child(this.field(this.stageCount, "stages", t)))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child("stacked PRs: stage 1 is this worktree, each later one a worktree of its own"))))
       .child(this.setupLine(r, t))
       .when(Boolean(this.error), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.error)))
       .when(!pr || Boolean(this.chosen), (el) => el.child(div().flex_1()))
